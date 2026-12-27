@@ -1,0 +1,23 @@
+# 编译产物
+bin/
+build/
+*.o
+*.obj
+*.exe
+*.pdb
+*.ilk
+*.idb
+*.res
+
+# Visual Studio 用户配置
+.vs/
+*.vcxproj.user
+*.suo
+*.sdf
+
+# 导出的临时报表
+docs/导出报表*.csv
+
+# 系统文件
+Thumbs.db
+desktop.ini
