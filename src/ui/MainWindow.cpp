@@ -3,12 +3,14 @@
 #include "TextConv.h"
 #include "core/Exceptions.h"
 #include "core/Format.h"
+#include "core/ReportWriter.h"
 
+#include <commdlg.h>
 #include <uxtheme.h>
 #include <windowsx.h>
 
 #include <cwchar>
-#include <sstream>
+#include <filesystem>
 #include <utility>
 
 namespace vms {
@@ -55,12 +57,17 @@ enum ControlId : int {
 
     IDC_STATIC_OVERVIEW = 500,
     IDC_BTN_STAT_REFRESH = 501,
+    IDC_BTN_STAT_EXPORT = 502,
 
     IDC_LBL_HINT = 600,
     IDC_LBL_STATUS = 601,
 
     IDM_EXIT = 700,
-    IDM_ABOUT = 701
+    IDM_ABOUT = 701,
+    IDM_SAVE = 702,
+    IDM_RELOAD = 703,
+    IDM_EXPORT = 704,
+    IDM_HELP = 705
 };
 
 HMENU controlId(int id) {
@@ -99,6 +106,9 @@ MainWindow::~MainWindow() {
     }
     if (menu_) {
         DestroyMenu(menu_);
+    }
+    if (accelerator_) {
+        DestroyAcceleratorTable(accelerator_);
     }
 }
 
@@ -173,10 +183,20 @@ int MainWindow::run(HINSTANCE instance, int showCommand,
                     MB_OK | MB_ICONWARNING);
     }
 
+    ACCEL keys[4] = {
+        {FVIRTKEY | FCONTROL, 'S', IDM_SAVE},
+        {FVIRTKEY | FCONTROL, 'E', IDM_EXPORT},
+        {FVIRTKEY, VK_F5, IDM_RELOAD},
+        {FVIRTKEY, VK_F1, IDM_HELP}};
+    accelerator_ = CreateAcceleratorTableW(keys, 4);
+
     MSG message{};
     while (GetMessageW(&message, nullptr, 0, 0) > 0) {
-        TranslateMessage(&message);
-        DispatchMessageW(&message);
+        if (accelerator_ == nullptr ||
+            !TranslateAcceleratorW(hwnd_, accelerator_, &message)) {
+            TranslateMessage(&message);
+            DispatchMessageW(&message);
+        }
     }
     return static_cast<int>(message.wParam);
 }
@@ -287,6 +307,25 @@ LRESULT MainWindow::handleMessage(HWND hwnd, UINT message, WPARAM wParam,
         case IDM_ABOUT:
             guarded([this] { showAbout(); });
             return 0;
+        case IDM_HELP:
+            showHelp();
+            return 0;
+        case IDM_SAVE:
+            guarded([this] {
+                service_.save();
+                setStatus(u8"数据已保存到本地 data 文件夹");
+            });
+            return 0;
+        case IDM_RELOAD:
+            guarded([this] {
+                service_.load();
+                refreshAll();
+                setStatus(u8"已从数据文件重新加载");
+            });
+            return 0;
+        case IDM_EXPORT:
+            guarded([this] { onExportReport(); });
+            return 0;
         case IDC_BTN_V_ADD:
             guarded([this] { onAddVolunteer(); });
             return 0;
@@ -329,6 +368,9 @@ LRESULT MainWindow::handleMessage(HWND hwnd, UINT message, WPARAM wParam,
                 setStatus(u8"统计信息已刷新");
             });
             return 0;
+        case IDC_BTN_STAT_EXPORT:
+            guarded([this] { onExportReport(); });
+            return 0;
         default:
             break;
         }
@@ -361,7 +403,19 @@ LRESULT MainWindow::handleMessage(HWND hwnd, UINT message, WPARAM wParam,
         return 0;
     }
     case WM_CLOSE:
-        DestroyWindow(hwnd);
+        try {
+            service_.save();
+            DestroyWindow(hwnd);
+        } catch (const std::exception& error) {
+            const std::wstring text =
+                L"保存数据失败：\n" + utf8ToWide(error.what()) +
+                L"\n\n仍要退出吗？未保存的修改将会丢失。";
+            if (MessageBoxW(hwnd, text.c_str(), L"保存失败",
+                            MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) ==
+                IDYES) {
+                DestroyWindow(hwnd);
+            }
+        }
         return 0;
     case WM_DESTROY:
         PostQuitMessage(0);
@@ -399,11 +453,18 @@ bool MainWindow::createFonts() {
 void MainWindow::createMenu() {
     menu_ = CreateMenu();
     HMENU fileMenu = CreatePopupMenu();
+    AppendMenuW(fileMenu, MF_STRING, IDM_SAVE, L"保存数据(&S)\tCtrl+S");
+    AppendMenuW(fileMenu, MF_STRING, IDM_RELOAD,
+                L"重新加载数据(&R)\tF5");
+    AppendMenuW(fileMenu, MF_STRING, IDM_EXPORT,
+                L"导出统计报表(&E)...\tCtrl+E");
+    AppendMenuW(fileMenu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(fileMenu, MF_STRING, IDM_EXIT, L"退出(&X)");
     AppendMenuW(menu_, MF_POPUP, reinterpret_cast<UINT_PTR>(fileMenu),
                 L"文件(&F)");
 
     HMENU helpMenu = CreatePopupMenu();
+    AppendMenuW(helpMenu, MF_STRING, IDM_HELP, L"使用说明(&U)\tF1");
     AppendMenuW(helpMenu, MF_STRING, IDM_ABOUT, L"关于(&A)");
     AppendMenuW(menu_, MF_POPUP, reinterpret_cast<UINT_PTR>(helpMenu),
                 L"帮助(&H)");
@@ -495,6 +556,7 @@ HWND MainWindow::addCombo(int tab, int id, int x, int y, int width,
         SendMessageW(combo, CB_SETITEMHEIGHT,
                      static_cast<WPARAM>(-1), px(24));
         SendMessageW(combo, CB_SETITEMHEIGHT, 0, px(22));
+        SendMessageW(combo, CB_SETDROPPEDWIDTH, px(360), 0);
     }
     return addTabControl(tab, combo);
 }
@@ -656,7 +718,8 @@ bool MainWindow::createControls() {
     addGroup(3, L"总体概览", 760, 148, 376, 486);
     lblOverview_ = addLabel(3, IDC_STATIC_OVERVIEW, L"", 784, 194, 328, 300,
                             SS_LEFT, fontBody_);
-    addButton(3, IDC_BTN_STAT_REFRESH, L"刷新统计", 784, 564, 328, 36);
+    addButton(3, IDC_BTN_STAT_REFRESH, L"刷新统计", 784, 564, 158, 36);
+    addButton(3, IDC_BTN_STAT_EXPORT, L"导出报表", 954, 564, 158, 36);
 
     hintLabel_ = addLabel(4, IDC_LBL_HINT, L"", 42, 646, 1090, 22,
                           SS_LEFT | SS_CENTERIMAGE);
@@ -739,6 +802,52 @@ void MainWindow::showAbout() {
         L"数据文件目录：\n" +
         dataDir;
     MessageBoxW(hwnd_, text.c_str(), L"关于", MB_OK | MB_ICONINFORMATION);
+}
+
+void MainWindow::showHelp() {
+    const std::wstring text =
+        L"志愿时长管理系统 · 使用说明\n\n"
+        L"1. 志愿者管理：填写学号、姓名、手机号和专业，点击“添加”；"
+        L"选中列表中的一行可载入信息，修改后点击“更新”；“删除”会同时删除该志愿者的时长记录。\n\n"
+        L"2. 活动管理：维护活动名称、类别、日期、地点、单人时长和人数上限。"
+        L"日期格式为 YYYY-MM-DD；单人时长为 0.5～24 小时且为 0.5 的倍数；人数上限为 1～500。\n\n"
+        L"3. 时长记录：先从下拉框选择志愿者和活动，再点击“添加记录”。"
+        L"时长与日期自动取自活动；同一志愿者不能重复报名同一活动，报名人数不能超过活动上限。"
+        L"在列表中选中记录后点击“删除记录”可移除记录。\n\n"
+        L"4. 统计报表：查看总体概览和时长排行榜；点击“导出报表”可将统计结果保存为 CSV 文件，"
+        L"用 Excel 打开即可查看。\n\n"
+        L"5. 数据会自动保存到 data 文件夹。也可以使用“文件”菜单手动保存、重新加载或导出报表。"
+        L"快捷键：Ctrl+S 保存，F5 重新加载，Ctrl+E 导出报表，F1 打开本说明。";
+    MessageBoxW(hwnd_, text.c_str(), L"使用说明",
+                MB_OK | MB_ICONINFORMATION);
+}
+
+void MainWindow::onExportReport() {
+    wchar_t fileName[MAX_PATH] = L"志愿时长统计报表.csv";
+    const wchar_t filter[] =
+        L"CSV 文件 (*.csv)\0*.csv\0所有文件 (*.*)\0*.*\0\0";
+    OPENFILENAMEW dialog{};
+    dialog.lStructSize = sizeof(dialog);
+    dialog.hwndOwner = hwnd_;
+    dialog.lpstrFilter = filter;
+    dialog.lpstrFile = fileName;
+    dialog.nMaxFile = MAX_PATH;
+    dialog.lpstrDefExt = L"csv";
+    dialog.nFilterIndex = 1;
+    dialog.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST |
+                   OFN_NOCHANGEDIR | OFN_HIDEREADONLY;
+    dialog.lpstrTitle = L"导出统计报表";
+    if (!GetSaveFileNameW(&dialog)) {
+        return;
+    }
+    const std::filesystem::path path(fileName);
+    ReportWriter writer(service_);
+    writer.exportCsv(path);
+    setStatus(u8"统计报表已导出：" + wideToUtf8(path.wstring()));
+    const std::wstring message =
+        L"统计报表已成功导出：\n" + path.wstring();
+    MessageBoxW(hwnd_, message.c_str(), L"导出成功",
+                MB_OK | MB_ICONINFORMATION);
 }
 
 std::string MainWindow::textOf(HWND edit) const {
@@ -875,9 +984,8 @@ void MainWindow::refreshCombos() {
     index = 0;
     for (const auto& activity : service_.activities()) {
         const std::wstring label = utf8ToWide(
-            activity.id() + u8"  " + activity.title() + u8"  [" +
-            activity.category() + u8" | " +
-            formatHours(activity.hoursPerPerson()) + u8" 小时]");
+            activity.id() + u8"  " + activity.title() + u8"  (" +
+            formatHours(activity.hoursPerPerson()) + u8"h)");
         ComboBox_AddString(cbRecActivity_, label.c_str());
         ComboBox_SetItemData(cbRecActivity_, index,
                              static_cast<LPARAM>(index));

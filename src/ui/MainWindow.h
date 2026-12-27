@@ -50,6 +50,7 @@ private:
     HFONT fontTitle_ = nullptr;
     HFONT fontSubtitle_ = nullptr;
     HMENU menu_ = nullptr;
+    HACCEL accelerator_ = nullptr;
 
     HWND tab_ = nullptr;
     HWND lvVolunteer_ = nullptr;
@@ -164,6 +165,8 @@ private:
     void onActivitySelected(int row);
     void onRecordSelected(int row);
     void showAbout();
+    void showHelp();
+    void onExportReport();
 
     std::string textOf(HWND edit) const;
     void setEditText(HWND edit, const std::string& text) const;
