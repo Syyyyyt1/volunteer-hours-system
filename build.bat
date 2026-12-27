@@ -15,7 +15,7 @@ if errorlevel 1 (
 
 if not exist "%ROOT%bin" mkdir "%ROOT%bin"
 set "CXXFLAGS=-std=c++17 -O2 -Wall -Wextra -finput-charset=UTF-8 -fexec-charset=UTF-8 -static"
-set "CORE=src\core\Person.cpp src\core\Volunteer.cpp src\core\Activity.cpp src\core\ServiceRecord.cpp src\core\Validator.cpp src\core\DataStore.cpp"
+set "CORE=src\core\Person.cpp src\core\Volunteer.cpp src\core\Activity.cpp src\core\ServiceRecord.cpp src\core\Validator.cpp src\core\DataStore.cpp src\core\VolunteerService.cpp src\core\ReportWriter.cpp"
 
 g++ %CXXFLAGS% -Isrc tests\core_tests.cpp %CORE% -o bin\core_tests.exe
 if errorlevel 1 exit /b 1
