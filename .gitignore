@@ -18,6 +18,9 @@ build/
 # 导出的临时报表
 docs/导出报表*.csv
 
+# 单元测试临时目录
+test_temp_data/
+
 # 系统文件
 Thumbs.db
 desktop.ini
